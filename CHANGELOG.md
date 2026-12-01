@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.3.1] — 2026-12-01
+
+### Fixed
+
+- **Drupal SSO bridge retries upstream errors.** Novasol wraps extranet failures in an HTTP 200 with a JSON body like `{"data":"Bad Gateway. Extranet might be down!","status":502}`. The body status is now checked, and 502/503/504 are retried (2 s, 5 s). If login is still not confirmed, the key-figures fetch fails with a clear error instead of a misleading "redirected to login" message.
+- **A failed stats fetch no longer blanks sensors.** Key figures, reviews and property detail each keep their last successful values when a fetch fails, instead of turning to unknown. Failed sections are retried hourly rather than after the normal 24 h interval. If all three fail, the update is marked failed and the entities show unavailable.
+
+### Changed
+
+- Historical income sensors keep their previous values during a key-figures outage instead of showing unavailable. They are only unavailable when key figures have never been fetched since HA started.
+
+---
+
 ## [1.3.0] — 2026-12-01
 
 ### Added

@@ -137,6 +137,11 @@ class NovaSolStatsCoordinator(DataUpdateCoordinator):
         )
         self._client = client
         self.property_id = property_id
+        # Last successful raw responses, reused when a fetch fails so one outage
+        # doesn't blank sensors that held good values.
+        self._last_key_figures: dict | None = None
+        self._last_reviews: dict | None = None
+        self._last_property_detail: dict | None = None
 
     async def _async_update_data(self) -> dict:
         year = str(date.today().year)
@@ -150,25 +155,45 @@ class NovaSolStatsCoordinator(DataUpdateCoordinator):
         except Exception as exc:
             raise UpdateFailed(f"Error refreshing token: {exc}") from exc
 
-        key_figures: dict = {}
-        kf_ok = False
-        try:
-            key_figures = await self._client.get_key_figures(self.property_id)
-            kf_ok = True
-        except Exception as exc:
-            _LOGGER.warning("Failed to fetch key figures: %s", exc)
+        failed: list[str] = []
 
-        reviews: dict = {}
         try:
-            reviews = await self._client.get_reviews(self.property_id)
+            self._last_key_figures = await self._client.get_key_figures(self.property_id)
         except Exception as exc:
+            failed.append("key figures")
+            _LOGGER.warning(
+                "Failed to fetch key figures: %s%s", exc,
+                " (keeping previous values)" if self._last_key_figures is not None else "",
+            )
+
+        try:
+            self._last_reviews = await self._client.get_reviews(self.property_id)
+        except Exception as exc:
+            failed.append("reviews")
             _LOGGER.warning("Failed to fetch reviews: %s", exc)
 
-        property_detail: dict = {}
         try:
-            property_detail = await self._client.get_property_detail(self.property_id)
+            self._last_property_detail = await self._client.get_property_detail(self.property_id)
         except Exception as exc:
+            failed.append("property detail")
             _LOGGER.warning("Failed to fetch property detail: %s", exc)
+
+        # Retry failed sections hourly rather than waiting the full stats interval.
+        normal = timedelta(hours=SCAN_INTERVAL_STATS_HOURS)
+        retry = min(timedelta(hours=1), normal)
+        self.update_interval = retry if failed else normal
+
+        if len(failed) == 3:
+            # Nothing fetched: fail the update so entities go unavailable instead
+            # of reporting success with stale or empty data.
+            raise UpdateFailed(
+                "Failed to fetch key figures, reviews and property detail; retrying in 1 h"
+            )
+
+        kf_ok = self._last_key_figures is not None
+        key_figures = self._last_key_figures or {}
+        reviews = self._last_reviews or {}
+        property_detail = self._last_property_detail or {}
 
         figures = key_figures.get("figures", {})
         events  = key_figures.get("events", {})

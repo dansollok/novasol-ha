@@ -308,26 +308,45 @@ class NovaSolApiClient:
         query-param approaches return 422 "User parameters missing".  On success
         the server sets a Drupal SSESS cookie; allow_redirects is left enabled so
         any server-side redirect chain completes and the cookie is stored.
+
+        Drupal wraps upstream failures in an HTTP 200 whose JSON body carries the
+        real status (e.g. {"data":"Bad Gateway...","status":502}), so the body
+        status is checked for transient errors too.  Raises RuntimeError if login
+        is not confirmed, since key_figures would only redirect to the login page.
         """
-        async with self._session.post(
-            f"{BASE_URL}/awaze-owner-login",
-            json={"username": self._username, **self._auth_payload},
-        ) as resp:
-            try:
-                body = await resp.text()
-            except Exception:
-                body = ""
-            _LOGGER.debug(
-                "Drupal SSO bridge: HTTP %s — %s",
-                resp.status,
-                body[:200],
-            )
-            if "User login success" not in body:
+        for attempt in range(len(_RETRY_DELAYS) + 1):
+            if attempt:
+                delay = _RETRY_DELAYS[attempt - 1]
                 _LOGGER.warning(
-                    "Drupal SSO bridge did not confirm login (HTTP %s): %s",
-                    resp.status,
-                    body[:200],
+                    "Drupal SSO bridge: transient error, retry %d/%d in %ds",
+                    attempt, len(_RETRY_DELAYS), delay,
                 )
+                await asyncio.sleep(delay)
+            async with self._session.post(
+                f"{BASE_URL}/awaze-owner-login",
+                json={"username": self._username, **self._auth_payload},
+            ) as resp:
+                try:
+                    body = await resp.text()
+                except Exception:
+                    body = ""
+                http_status = resp.status
+            _LOGGER.debug("Drupal SSO bridge: HTTP %s — %s", http_status, body[:200])
+            if "User login success" in body:
+                return
+            status = http_status
+            try:
+                parsed = json.loads(body)
+                if isinstance(parsed, dict) and isinstance(parsed.get("status"), int):
+                    status = parsed["status"]
+            except ValueError:
+                pass
+            if status in _TRANSIENT_ERRORS and attempt < len(_RETRY_DELAYS):
+                continue
+            raise RuntimeError(
+                f"Drupal SSO bridge did not confirm login (HTTP {http_status},"
+                f" body status {status}): {body[:200]}"
+            )
 
     async def get_key_figures(self, property_id: str) -> dict:
         """Fetch annual key figures from the Drupal API namespace.
