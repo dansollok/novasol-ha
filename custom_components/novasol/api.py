@@ -6,9 +6,11 @@ import base64
 import json
 import logging
 import time
-from datetime import date, datetime, timedelta, timezone
+from collections.abc import Callable
+from datetime import date, timedelta
 
 import aiohttp
+from yarl import URL
 
 from .const import BASE_URL
 
@@ -24,7 +26,34 @@ _RETRY_DELAYS = (2, 5)
 
 
 class AuthError(Exception):
-    """Raised when login or refresh fails with bad credentials."""
+    """Raised when login or refresh fails with bad credentials or dead tokens."""
+
+
+class MfaRequired(Exception):
+    """Raised by authenticate() when Novasol has emailed an MFA code.
+
+    Carries the opaque MFA session that must be passed to verify_mfa().
+    """
+
+    def __init__(self, session: str) -> None:
+        super().__init__("MFA code required")
+        self.session = session
+
+
+class MfaError(AuthError):
+    """Raised by verify_mfa().  `reason` is a config-flow error key."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+# verify-mfa HTTP status → config-flow error key (mapping from the Novasol web frontend)
+_MFA_STATUS_ERRORS = {
+    400: "invalid_code",
+    401: "expired_session",
+    409: "locked_account",
+}
 
 
 class NovaSolApiClient:
@@ -40,21 +69,44 @@ class NovaSolApiClient:
         self._access_token: str = ""
         self._refresh_token: str = ""
         self._token_expiry: float = 0.0  # unix timestamp
+        # Full token payload from login / verify-mfa (accessToken, idToken, …),
+        # forwarded to the Drupal SSO bridge exactly like the web frontend does.
+        self._auth_payload: dict = {}
+        # Cookies set by the auth endpoints, persisted so the Drupal bridge
+        # still works after an HA restart without a fresh (MFA) login.
+        self._cookies: dict[str, str] = {}
+        self._token_lock = asyncio.Lock()
+        self.on_tokens_updated: Callable[[dict], None] | None = None
 
     # ── Token management ──────────────────────────────────────────────────────
 
-    def load_tokens(self, access_token: str, refresh_token: str, expiry: float) -> None:
-        """Restore tokens persisted in the config entry."""
+    def load_tokens(
+        self,
+        access_token: str,
+        refresh_token: str,
+        expiry: float,
+        auth_payload: dict | None = None,
+        cookies: dict[str, str] | None = None,
+    ) -> None:
+        """Restore tokens (and auth cookies) persisted in the config entry."""
         self._access_token = access_token
         self._refresh_token = refresh_token
         self._token_expiry = expiry
+        self._auth_payload = dict(auth_payload or {})
+        self._auth_payload.setdefault("accessToken", access_token)
+        self._auth_payload.setdefault("refreshToken", refresh_token)
+        self._cookies = dict(cookies or {})
+        if self._cookies:
+            self._session.cookie_jar.update_cookies(self._cookies, URL(BASE_URL))
 
     def dump_tokens(self) -> dict:
-        """Return tokens for persistence in the config entry."""
+        """Return tokens for persistence in the config entry (keys = CONF_* constants)."""
         return {
             "access_token":  self._access_token,
             "refresh_token": self._refresh_token,
             "token_expiry":  self._token_expiry,
+            "auth_payload":  self._auth_payload,
+            "cookies":       self._cookies,
         }
 
     def _token_needs_refresh(self) -> bool:
@@ -72,58 +124,99 @@ class NovaSolApiClient:
             # Fall back to 55 minutes from now
             return time.time() + 3300
 
+    def _store_tokens(self, data: dict, resp: aiohttp.ClientResponse, *, merge: bool) -> None:
+        """Store a token response (login, verify-mfa or refresh) and notify the owner."""
+        _LOGGER.debug("Token response keys: %s", sorted(data))
+        payload = {k: v for k, v in data.items() if k not in ("mfaRequired", "mfaSession")}
+        self._auth_payload = {**self._auth_payload, **payload} if merge else payload
+        self._access_token = data["accessToken"]
+        if data.get("refreshToken"):
+            self._refresh_token = data["refreshToken"]
+        self._token_expiry = self._parse_expiry(self._access_token)
+        for name, morsel in resp.cookies.items():
+            self._cookies[name] = morsel.value
+        if self.on_tokens_updated:
+            self.on_tokens_updated(self.dump_tokens())
+
     async def authenticate(self) -> None:
-        """Full login with username + password. Raises AuthError on bad credentials."""
+        """Username + password login.
+
+        Raises MfaRequired when Novasol has emailed a code (call verify_mfa()
+        next), AuthError on bad credentials.
+        """
         async with self._session.post(
             f"{BASE_URL}/api/auth/login?locale=da",
             json={"username": self._username, "password": self._password},
             headers={"Content-Type": "application/json"},
         ) as resp:
-            if resp.status == 400:
+            if resp.status in (400, 401):
                 raise AuthError("Invalid username or password")
             resp.raise_for_status()
-            data = await resp.json()
+            data = await resp.json(content_type=None)
+            if data.get("mfaRequired"):
+                _LOGGER.debug("Login accepted — MFA code emailed")
+                raise MfaRequired(data.get("mfaSession") or "")
+            self._store_tokens(data, resp, merge=False)
+        _LOGGER.debug("Login successful (no MFA), token expires at %s", self._token_expiry)
 
-        self._access_token = data["accessToken"]
-        self._refresh_token = data["refreshToken"]
-        self._token_expiry = self._parse_expiry(self._access_token)
-        _LOGGER.debug("Full re-authentication successful, token expires at %s", self._token_expiry)
+    async def verify_mfa(self, code: str, mfa_session: str) -> None:
+        """Confirm the emailed MFA code. Raises MfaError on failure."""
+        async with self._session.post(
+            f"{BASE_URL}/api/auth/verify-mfa",
+            json={"mfaCode": code, "session": mfa_session, "username": self._username},
+            headers={"Content-Type": "application/json"},
+        ) as resp:
+            if resp.status not in (200, 201):
+                body = await resp.text()
+                _LOGGER.debug("verify-mfa failed: HTTP %s — %s", resp.status, body[:200])
+                raise MfaError(_MFA_STATUS_ERRORS.get(resp.status, "unknown"))
+            data = await resp.json(content_type=None)
+            if not data.get("accessToken"):
+                raise MfaError("unknown")
+            self._store_tokens(data, resp, merge=False)
+        _LOGGER.debug("MFA verified, token expires at %s", self._token_expiry)
 
     async def _refresh_access_token(self) -> bool:
-        """Use the refresh token to get a new access token. Returns False if expired."""
-        try:
-            async with self._session.post(
-                f"{BASE_URL}/api/auth/refresh",
-                json={
-                    "accessToken":  self._access_token,
-                    "refreshToken": self._refresh_token,
-                },
-                headers={"Content-Type": "application/json"},
-            ) as resp:
-                if resp.status in (400, 401):
-                    return False
-                resp.raise_for_status()
-                data = await resp.json()
+        """Use the refresh token to get a new access token.
 
-            self._access_token = data["accessToken"]
-            # Refresh token may be rotated
-            if "refreshToken" in data:
-                self._refresh_token = data["refreshToken"]
-            self._token_expiry = self._parse_expiry(self._access_token)
-            _LOGGER.debug("Token refreshed, expires at %s", self._token_expiry)
-            return True
-        except Exception as exc:
-            _LOGGER.warning("Token refresh failed: %s", exc)
-            return False
+        Returns False when the server rejects the refresh token (it is dead and a
+        new MFA login is needed).  Network / server errors propagate so a
+        temporary outage does not trigger re-authentication.
+        """
+        async with self._session.post(
+            f"{BASE_URL}/api/auth/refresh",
+            json={
+                "accessToken":  self._access_token,
+                "refreshToken": self._refresh_token,
+            },
+            headers={"Content-Type": "application/json"},
+        ) as resp:
+            if resp.status in (400, 401, 403):
+                body = await resp.text()
+                _LOGGER.warning("Token refresh rejected: HTTP %s — %s", resp.status, body[:200])
+                return False
+            resp.raise_for_status()
+            data = await resp.json(content_type=None)
+            if not data.get("accessToken"):
+                _LOGGER.warning("Token refresh response had no accessToken (keys: %s)", sorted(data))
+                return False
+            self._store_tokens(data, resp, merge=True)
+        _LOGGER.debug("Token refreshed, expires at %s", self._token_expiry)
+        return True
 
     async def ensure_valid_token(self) -> None:
-        """Ensure we have a valid access token; re-authenticates automatically."""
-        if not self._token_needs_refresh():
-            return
-        if self._refresh_token and await self._refresh_access_token():
-            return
-        _LOGGER.info("Refresh token expired or missing — performing full re-login")
-        await self.authenticate()
+        """Ensure we have a valid access token.
+
+        Never falls back to a password login: with MFA that would email a code
+        nobody is there to enter.  Raises AuthError so HA starts a re-auth flow.
+        """
+        async with self._token_lock:
+            if not self._token_needs_refresh():
+                return
+            if not self._refresh_token:
+                raise AuthError("No refresh token stored — re-authentication required")
+            if not await self._refresh_access_token():
+                raise AuthError("Refresh token expired — re-authentication required")
 
     # ── HTTP helpers ──────────────────────────────────────────────────────────
 
@@ -211,14 +304,14 @@ class NovaSolApiClient:
     async def _ensure_drupal_session(self) -> None:
         """Call the Awaze SSO bridge to establish a Drupal session.
 
-        A POST with JSON body {accessToken, username} is required.  GET and
+        The web frontend POSTs {username, ...full token payload}; we do the same.  GET and
         query-param approaches return 422 "User parameters missing".  On success
         the server sets a Drupal SSESS cookie; allow_redirects is left enabled so
         any server-side redirect chain completes and the cookie is stored.
         """
         async with self._session.post(
             f"{BASE_URL}/awaze-owner-login",
-            json={"accessToken": self._access_token, "username": self._username},
+            json={"username": self._username, **self._auth_payload},
         ) as resp:
             try:
                 body = await resp.text()
@@ -239,7 +332,7 @@ class NovaSolApiClient:
     async def get_key_figures(self, property_id: str) -> dict:
         """Fetch annual key figures from the Drupal API namespace.
 
-        Uses session cookies (set by authenticate() and the SSO bridge) rather
+        Uses session cookies (auth cookies + the SSO bridge's Drupal cookie) rather
         than Bearer tokens — no Authorization header is sent.
         """
         await self.ensure_valid_token()
@@ -258,7 +351,7 @@ class NovaSolApiClient:
                 if resp.status in (301, 302, 303, 307, 308):
                     raise RuntimeError(
                         f"key_figures redirected to {resp.headers.get('location', '?')}"
-                        " — Drupal session not established; restart HA to re-authenticate"
+                        " — Drupal session not established"
                     )
                 if resp.status in _TRANSIENT_ERRORS and attempt < len(_RETRY_DELAYS):
                     continue

@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.3.0] — 2026-12-01
+
+### Added
+
+- **Email MFA login** — Novasol now emails an 8-digit confirmation code at login. The setup dialog has a new code step (with *Send a new code* for expired codes). Uses `/api/auth/login` → `/api/auth/verify-mfa`.
+- **Re-authentication flow** — when the stored refresh token is rejected, HA shows *Re-authentication required*; confirming the password sends a new code. Entities and history are kept.
+
+### Changed
+
+- **No password login on startup.** The session (tokens, full token payload and auth cookies) is stored in the config entry and resumed with a token refresh, so HA restarts do not trigger MFA emails. Rotated tokens are persisted on every refresh.
+- A failed refresh no longer falls back to a password login (it would need an MFA code); it starts re-authentication instead. Network errors during refresh are retried as normal update failures and do not trigger re-auth.
+- The Drupal SSO bridge (`/awaze-owner-login`) now receives the full token payload, matching the Novasol web frontend.
+- Password fields are masked.
+
+### Upgrade notes
+
+- Existing entries keep working as long as their stored refresh token is still accepted. Otherwise a re-authentication notice appears.
+- Entries created before 1.3.0 lack the full token payload; if the key-figure sensors are unavailable after upgrading, remove and re-add the integration once.
+
+---
+
 ## [1.2.2] — 2026-05-25
 
 ### Added

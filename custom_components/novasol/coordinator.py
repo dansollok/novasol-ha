@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
@@ -13,9 +14,6 @@ from homeassistant.helpers.update_coordinator import (
 
 from .api import AuthError, NovaSolApiClient
 from .const import (
-    CONF_ACCESS_TOKEN,
-    CONF_REFRESH_TOKEN,
-    CONF_TOKEN_EXPIRY,
     DOMAIN,
     SCAN_INTERVAL_HOURS,
     SCAN_INTERVAL_STATS_HOURS,
@@ -25,7 +23,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class NovaSolCoordinator(DataUpdateCoordinator):
-    """Fetches bookings and keeps the token pair in sync with the config entry."""
+    """Fetches bookings.  Token persistence is handled by the client callback."""
 
     def __init__(
         self,
@@ -56,7 +54,7 @@ class NovaSolCoordinator(DataUpdateCoordinator):
                 to_date=(date.today() + timedelta(days=730)).replace(month=12, day=31),
             )
         except AuthError as exc:
-            raise UpdateFailed(f"Authentication failed: {exc}") from exc
+            raise ConfigEntryAuthFailed(str(exc)) from exc
         except Exception as exc:
             raise UpdateFailed(f"Error fetching bookings: {exc}") from exc
 
@@ -66,20 +64,6 @@ class NovaSolCoordinator(DataUpdateCoordinator):
             "Fetched %d bookings (%d customer, %d owner blocks)",
             len(bookings), len(customer), len(owner),
         )
-
-        # Persist any token changes (refresh may have rotated the tokens)
-        tokens = self._client.dump_tokens()
-        if tokens["access_token"] != self._entry.data.get(CONF_ACCESS_TOKEN):
-            _LOGGER.debug("Access token rotated — persisting new tokens to config entry")
-            self.hass.config_entries.async_update_entry(
-                self._entry,
-                data={
-                    **self._entry.data,
-                    CONF_ACCESS_TOKEN:  tokens["access_token"],
-                    CONF_REFRESH_TOKEN: tokens["refresh_token"],
-                    CONF_TOKEN_EXPIRY:  tokens["token_expiry"],
-                },
-            )
 
         today = date.today()
 
@@ -156,6 +140,15 @@ class NovaSolStatsCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self) -> dict:
         year = str(date.today().year)
+
+        # Check auth once up front: a dead refresh token must start re-auth
+        # rather than being swallowed by the per-endpoint warnings below.
+        try:
+            await self._client.ensure_valid_token()
+        except AuthError as exc:
+            raise ConfigEntryAuthFailed(str(exc)) from exc
+        except Exception as exc:
+            raise UpdateFailed(f"Error refreshing token: {exc}") from exc
 
         key_figures: dict = {}
         kf_ok = False

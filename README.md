@@ -16,7 +16,8 @@ Syncs your rental bookings as a calendar and exposes sensors for upcoming guests
   - *Every 6 hours:* next guest details, current stay, party composition, booking financials, occupancy, and integration health
   - *Every 24 hours:* annual performance, key-box code, review averages per category, and full latest-review breakdown
 - **Binary sensor** — Occupancy (on when a guest is currently checked in, with guest details as attributes)
-- **Automatic token refresh** — access tokens are refreshed silently every hour; if the refresh token expires the integration re-logs in automatically using your stored credentials
+- **Email MFA support** — the confirmation code Novasol emails at login is entered once in the setup dialog
+- **Session survives restarts** — tokens are refreshed silently and stored in the config entry, so restarting HA does not send a new code. When Novasol's refresh token finally expires, HA shows a *Re-authentication required* notice and you enter a new code
 - **Multi-property support** — if your account has multiple properties, the config flow lets you pick which one to track
 
 ---
@@ -51,8 +52,13 @@ Syncs your rental bookings as a calendar and exposes sensors for upcoming guests
 1. Go to **Settings → Devices & Services → Add Integration**
 2. Search for **Novasol**
 3. Enter your Novasol owner portal email and password
-4. If you have multiple properties, select the one to track
-5. Done — entities will appear under a new **Novasol** device
+4. Novasol emails you an 8-digit code — enter it in the next dialog (tick **Send a new code** if it has expired)
+5. If you have multiple properties, select the one to track
+6. Done — entities will appear under a new **Novasol** device
+
+### Re-authentication
+
+If the stored session expires, the integration shows **Re-authentication required** under Settings → Devices & Services. Click **Reconfigure**, confirm your password, and enter the new code Novasol emails you. Entities and history are kept.
 
 ---
 
@@ -151,7 +157,7 @@ The integration polls every 6 hours. To force a refresh go to Settings → Devic
 Year-to-date income counts bookings made (booked-on date) in the current calendar year. Bookings placed last year for stays this year are not included.
 
 **Annual / review sensors show as unavailable**  
-These sensors update every 24 hours from a separate API namespace (`/novasol/api/`) that uses Drupal cookie-based authentication. On each HA startup the integration performs a full login so all required cookies are established automatically. If the sensors ever show as unavailable, restarting Home Assistant triggers a fresh re-authentication and should resolve it. The booking sensors and calendar are not affected — they use the standard bearer-token API. Check the HA logs for `Failed to fetch key figures` or `Failed to fetch reviews` warnings for details.
+These sensors update every 24 hours from a separate API namespace (`/novasol/api/`) that uses Drupal cookie-based authentication. The integration forwards the stored login tokens and cookies to Novasol's SSO bridge, so this also works after an HA restart. If the sensors stay unavailable after upgrading from 1.2.x, remove and re-add the integration once so the full token set from an MFA login is stored. The booking sensors and calendar are not affected — they use the standard bearer-token API. Check the HA logs for `Failed to fetch key figures` or `Failed to fetch reviews` warnings for details.
 
 **How do I verify the integration is running?**  
 Check `sensor.novasol_XXXXX_last_successful_poll` — it updates every time data is fetched successfully. If it stops advancing, something is wrong. For detailed logs add this to `configuration.yaml` and restart:
@@ -187,7 +193,8 @@ Synkroniserer dine udlejningsbookinger som en kalender og viser sensorer for kom
   - *Hvert 6. time:* næste gæsts detaljer, igangværende ophold, selskabsstørrelse, økonomi, belægning og integrationsstatus
   - *Hvert 24. time:* årsstatistik, nøgleboks kode, gennemsnitlige anmeldelsesscorer pr. kategori og fuld opdeling af seneste anmeldelse
 - **Binær sensor** — Belægning (tændt når en gæst er tjekket ind, med gæstedetaljer som attributter)
-- **Automatisk token-fornyelse** — adgangstokens fornyes lydløst hver time; udløber refresh-token, logger integrationen automatisk ind igen med de gemte credentials
+- **Understøtter email-MFA** — bekræftelseskoden Novasol sender ved login indtastes én gang i opsætningsdialogen
+- **Sessionen overlever genstart** — tokens fornyes lydløst og gemmes i konfigurationen, så en genstart af HA ikke sender en ny kode. Når Novasols refresh-token til sidst udløber, viser HA *Godkendelse påkrævet*, og du indtaster en ny kode
 - **Understøttelse af flere ejendomme** — har din konto flere ejendomme, kan du vælge hvilken der skal synkroniseres under opsætningen
 
 ---
@@ -222,8 +229,13 @@ Synkroniserer dine udlejningsbookinger som en kalender og viser sensorer for kom
 1. Gå til **Indstillinger → Enheder og tjenester → Tilføj integration**
 2. Søg efter **Novasol**
 3. Indtast din Novasol ejerportal-email og adgangskode
-4. Har du flere ejendomme, vælg den der skal synkroniseres
-5. Færdig — enheder vises under en ny **Novasol**-enhed
+4. Novasol sender en 8-cifret kode på email — indtast den i næste dialog (sæt flueben i **Send a new code**, hvis den er udløbet)
+5. Har du flere ejendomme, vælg den der skal synkroniseres
+6. Færdig — enheder vises under en ny **Novasol**-enhed
+
+### Ny godkendelse
+
+Udløber den gemte session, viser integrationen **Godkendelse påkrævet** under Indstillinger → Enheder og tjenester. Klik **Genkonfigurer**, bekræft adgangskoden og indtast den nye kode fra Novasol. Enheder og historik bevares.
 
 ---
 
@@ -322,7 +334,7 @@ Integrationen henter data hvert 6. time. For at tvinge en opdatering: Indstillin
 Årets indtægt til dato tæller bookinger der er foretaget (bestillingsdato) i det aktuelle kalenderår. Bookinger foretaget sidste år med ophold i år tælles ikke med.
 
 **Årsstatistik- og anmeldelsessensorer vises som utilgængelige**  
-Disse sensorer opdateres hvert 24. time fra et separat API-navnerum (`/novasol/api/`) der bruger Drupal cookie-baseret autentificering. Ved hver HA-opstart foretager integrationen et fuldt login, så alle nødvendige cookies oprettes automatisk. Hvis sensorerne alligevel vises som utilgængelige, vil en genstart af Home Assistant udløse en ny autentificering og bør løse problemet. Booking-sensorerne og kalenderen er ikke berørt — de bruger det normale bearer-token API. Tjek HA-logs for advarslerne `Failed to fetch key figures` eller `Failed to fetch reviews` for detaljer.
+Disse sensorer opdateres hvert 24. time fra et separat API-navnerum (`/novasol/api/`) der bruger Drupal cookie-baseret autentificering. Integrationen sender de gemte login-tokens og cookies videre til Novasols SSO-bro, så det også virker efter en genstart. Forbliver sensorerne utilgængelige efter opgradering fra 1.2.x, så fjern og tilføj integrationen én gang, så hele token-sættet fra et MFA-login gemmes. Booking-sensorerne og kalenderen er ikke berørt — de bruger det normale bearer-token API. Tjek HA-logs for advarslerne `Failed to fetch key figures` eller `Failed to fetch reviews` for detaljer.
 
 **Hvordan ved jeg om integrationen kører?**  
 Tjek `sensor.novasol_XXXXX_last_successful_poll` — den opdateres hver gang data hentes. Hvis den holder op med at skifte, er der et problem. For detaljerede logs tilføj dette til `configuration.yaml` og genstart:

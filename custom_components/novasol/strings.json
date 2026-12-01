@@ -3,9 +3,24 @@
     "step": {
       "user": {
         "title": "Novasol Owner Portal",
-        "description": "Enter your Novasol owner portal credentials.",
+        "description": "Enter your Novasol owner portal credentials. Novasol will email you an 8-digit confirmation code.",
         "data": {
           "username": "Email address",
+          "password": "Password"
+        }
+      },
+      "mfa": {
+        "title": "Confirmation code",
+        "description": "Novasol has emailed an 8-digit code to {email}. Enter it below. The code is only valid for a few minutes. If it has expired, tick \"Send a new code\" and submit.",
+        "data": {
+          "mfa_code": "Code",
+          "resend": "Send a new code"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Novasol",
+        "description": "The Novasol session for {email} has expired. Confirm your password. Novasol will then email you a new 8-digit code.",
+        "data": {
           "password": "Password"
         }
       },
@@ -19,11 +34,18 @@
     },
     "error": {
       "invalid_auth": "Invalid email address or password.",
+      "invalid_code": "The code is incorrect. Check that you entered all 8 digits.",
+      "expired_session": "The code has expired. Tick \"Send a new code\" and submit.",
+      "locked_account": "Your Novasol account is temporarily locked after too many attempts. Try again later.",
+      "code_resent": "A new code has been sent. Check your email.",
       "cannot_connect": "Could not connect to Novasol. Check your internet connection.",
       "unknown": "An unexpected error occurred."
     },
     "abort": {
-      "already_configured": "This property is already configured."
+      "already_configured": "This property is already configured.",
+      "reauth_successful": "Re-authentication was successful.",
+      "cannot_connect": "Could not connect to Novasol. Check your internet connection.",
+      "no_properties": "No properties were found on this Novasol account."
     }
   }
 }
