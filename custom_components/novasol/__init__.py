@@ -29,9 +29,8 @@ PLATFORMS = [Platform.CALENDAR, Platform.SENSOR, Platform.BINARY_SENSOR]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    # Dedicated session (not the shared HA session) so the auth cookies and the
-    # Drupal SSESS cookie live in a private jar, sent on every request —
-    # including the /awaze-owner-login SSO bridge.
+    # Dedicated session (not the shared HA session) so the Novasol auth cookies
+    # live in a private jar and are sent on every request.
     session = aiohttp.ClientSession()
     try:
         return await _async_setup(hass, entry, session)

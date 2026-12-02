@@ -70,10 +70,10 @@ class NovaSolApiClient:
         self._refresh_token: str = ""
         self._token_expiry: float = 0.0  # unix timestamp
         # Full token payload from login / verify-mfa (accessToken, idToken, …),
-        # forwarded to the Drupal SSO bridge exactly like the web frontend does.
+        # persisted in the config entry alongside the tokens.
         self._auth_payload: dict = {}
-        # Cookies set by the auth endpoints, persisted so the Drupal bridge
-        # still works after an HA restart without a fresh (MFA) login.
+        # Cookies set by the auth endpoints, persisted with the tokens so the
+        # session is restored as-is after an HA restart.
         self._cookies: dict[str, str] = {}
         self._token_lock = asyncio.Lock()
         self.on_tokens_updated: Callable[[dict], None] | None = None
@@ -301,81 +301,28 @@ class NovaSolApiClient:
 
         return [_parse_booking(b) for b in data.get("bookings", [])]
 
-    async def _ensure_drupal_session(self) -> None:
-        """Call the Awaze SSO bridge to establish a Drupal session.
+    async def get_performance(self, property_id: str) -> dict:
+        """Fetch current-year performance (income, booked days, plan settings).
 
-        The web frontend POSTs {username, ...full token payload}; we do the same.  GET and
-        query-param approaches return 422 "User parameters missing".  On success
-        the server sets a Drupal SSESS cookie; allow_redirects is left enabled so
-        any server-side redirect chain completes and the cookie is stored.
-
-        Drupal wraps upstream failures in an HTTP 200 whose JSON body carries the
-        real status (e.g. {"data":"Bad Gateway...","status":502}), so the body
-        status is checked for transient errors too.  Raises RuntimeError if login
-        is not confirmed, since key_figures would only redirect to the login page.
-        """
-        for attempt in range(len(_RETRY_DELAYS) + 1):
-            if attempt:
-                delay = _RETRY_DELAYS[attempt - 1]
-                _LOGGER.warning(
-                    "Drupal SSO bridge: transient error, retry %d/%d in %ds",
-                    attempt, len(_RETRY_DELAYS), delay,
-                )
-                await asyncio.sleep(delay)
-            async with self._session.post(
-                f"{BASE_URL}/awaze-owner-login",
-                json={"username": self._username, **self._auth_payload},
-            ) as resp:
-                try:
-                    body = await resp.text()
-                except Exception:
-                    body = ""
-                http_status = resp.status
-            _LOGGER.debug("Drupal SSO bridge: HTTP %s — %s", http_status, body[:200])
-            if "User login success" in body:
-                return
-            status = http_status
-            try:
-                parsed = json.loads(body)
-                if isinstance(parsed, dict) and isinstance(parsed.get("status"), int):
-                    status = parsed["status"]
-            except ValueError:
-                pass
-            if status in _TRANSIENT_ERRORS and attempt < len(_RETRY_DELAYS):
-                continue
-            raise RuntimeError(
-                f"Drupal SSO bridge did not confirm login (HTTP {http_status},"
-                f" body status {status}): {body[:200]}"
-            )
-
-    async def get_key_figures(self, property_id: str) -> dict:
-        """Fetch annual key figures from the Drupal API namespace.
-
-        Uses session cookies (auth cookies + the SSO bridge's Drupal cookie) rather
-        than Bearer tokens — no Authorization header is sent.
+        Bearer-token endpoint used by the new owner web app; it replaces the
+        Drupal /novasol/api/key_figures route, which no longer works for
+        accounts moved to the web app.
         """
         await self.ensure_valid_token()
-        await self._ensure_drupal_session()
-        url = f"{BASE_URL}/novasol/api/key_figures"
-        for attempt in range(len(_RETRY_DELAYS) + 1):
-            if attempt:
-                delay = _RETRY_DELAYS[attempt - 1]
-                _LOGGER.warning("key_figures: transient error, retry %d/%d in %ds", attempt, len(_RETRY_DELAYS), delay)
-                await asyncio.sleep(delay)
-            async with self._session.get(
-                url,
-                params={"rentalId": property_id},
-                allow_redirects=False,
-            ) as resp:
-                if resp.status in (301, 302, 303, 307, 308):
-                    raise RuntimeError(
-                        f"key_figures redirected to {resp.headers.get('location', '?')}"
-                        " — Drupal session not established"
-                    )
-                if resp.status in _TRANSIENT_ERRORS and attempt < len(_RETRY_DELAYS):
-                    continue
-                resp.raise_for_status()
-                return await resp.json()
+        return await self._get_json(
+            f"{BASE_URL}/v1/property/{property_id}/performance",
+            params={"propertyCode": property_id, "lang": "da"},
+            headers=self._auth_headers(),
+        )
+
+    async def get_unseen_notifications(self) -> int:
+        """Return the number of unseen owner-portal notifications."""
+        await self.ensure_valid_token()
+        data = await self._get_json(
+            f"{BASE_URL}/v1/notification/activities/unseen-count",
+            headers=self._auth_headers(),
+        )
+        return int(data.get("count") or 0)
 
     async def get_property_detail(self, property_id: str) -> dict:
         """Fetch the property detail page, which contains the key-box code."""

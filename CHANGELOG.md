@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.4.0] — 2026-12-02
+
+Novasol has moved owner accounts to its new web app. For those accounts the old Drupal key-figures route (`/awaze-owner-login` → `/novasol/api/key_figures`) always fails with "Bad Gateway. Extranet might be down!", even with a fresh MFA login. Annual figures now come from the same bearer-token API the web app uses.
+
+### Changed
+
+- **Annual income and guest days** come from `/v1/property/{id}/performance`. Annual income is now income for stays in the current year, matching the portal's performance page.
+- **Annual occupancy** is calculated from the booking list: guest nights in the current year as a percentage of the days not blocked by the owner, including future bookings this year. It now updates every 6 hours with the bookings.
+- The Drupal SSO bridge and key-figures code are removed.
+
+### Added
+
+- **Dynamic pricing**, **Short breaks** and **Flexible arrival** status sensors (24 h), from the performance response.
+- **Unread notifications** sensor (6 h): unseen notifications in the owner portal.
+
+### Removed
+
+- **Income 1–4 years ago** and **Annual electricity cost** sensors. The new API has no equivalent data. Their entities are removed from the entity registry automatically on upgrade; update any dashboards or automations that used them.
+
+---
+
 ## [1.3.1] — 2026-12-01
 
 ### Fixed

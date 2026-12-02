@@ -93,6 +93,8 @@ If the stored session expires, the integration shows **Re-authentication require
 | `sensor.novasol_XXXXX_current_booking_nights` | Length of the current stay in nights |
 | `sensor.novasol_XXXXX_upcoming_bookings` | Total number of future customer bookings |
 | `sensor.novasol_XXXXX_ytd_income` | Owner income booked so far this year (DKK) |
+| `sensor.novasol_XXXXX_annual_occupancy` | Occupancy for the current calendar year — guest nights as a percentage of the days not blocked by the owner, including future bookings this year (%) |
+| `sensor.novasol_XXXXX_unread_notifications` | Number of unread notifications in the Novasol owner portal |
 | `sensor.novasol_XXXXX_last_successful_poll` | Timestamp of last successful data fetch — stops updating if the integration breaks |
 
 #### Updated every 24 hours
@@ -101,14 +103,11 @@ If the stored session expires, the integration shows **Re-authentication require
 
 | Entity | Description |
 |--------|-------------|
-| `sensor.novasol_XXXXX_annual_income` | Total owner hire income for the current calendar year (DKK) |
-| `sensor.novasol_XXXXX_income_1_year_ago` | Owner hire income for last calendar year (DKK) |
-| `sensor.novasol_XXXXX_income_2_years_ago` | Owner hire income 2 years ago (DKK) |
-| `sensor.novasol_XXXXX_income_3_years_ago` | Owner hire income 3 years ago (DKK) |
-| `sensor.novasol_XXXXX_income_4_years_ago` | Owner hire income 4 years ago (DKK) |
-| `sensor.novasol_XXXXX_annual_guest_days` | Total guest nights for the current calendar year |
-| `sensor.novasol_XXXXX_annual_electricity` | Electricity cost charged to owner for the current year (DKK) |
-| `sensor.novasol_XXXXX_annual_occupancy` | Occupancy rate for the current year — guest days as a percentage of available days (%) |
+| `sensor.novasol_XXXXX_annual_income` | Owner income for stays in the current calendar year, as shown on the portal's performance page (DKK) |
+| `sensor.novasol_XXXXX_annual_guest_days` | Booked guest nights for the current calendar year |
+| `sensor.novasol_XXXXX_dynamic_pricing` | Dynamic pricing status (`active`, `not_activated`, …) |
+| `sensor.novasol_XXXXX_short_breaks` | Short-break bookings status |
+| `sensor.novasol_XXXXX_flexible_arrival` | Flexible arrival status |
 | `sensor.novasol_XXXXX_keybox_code` | Key-box door code for the property |
 
 **Guest review summary** (aggregated across all reviews)
@@ -157,7 +156,7 @@ The integration polls every 6 hours. To force a refresh go to Settings → Devic
 Year-to-date income counts bookings made (booked-on date) in the current calendar year. Bookings placed last year for stays this year are not included.
 
 **Annual / review sensors show as unavailable**  
-These sensors update every 24 hours from a separate API namespace (`/novasol/api/`) that uses Drupal cookie-based authentication. The integration forwards the stored login tokens and cookies to Novasol's SSO bridge, so this also works after an HA restart. If the sensors stay unavailable after upgrading from 1.2.x, remove and re-add the integration once so the full token set from an MFA login is stored. The booking sensors and calendar are not affected — they use the standard bearer-token API. Check the HA logs for `Failed to fetch key figures` or `Failed to fetch reviews` warnings for details.
+These sensors update every 24 hours (hourly while a fetch is failing). When one fetch fails, its sensors keep their last values; they only show as unavailable if nothing has been fetched since HA started. Check the HA logs for `Failed to fetch performance` or `Failed to fetch reviews` warnings for details.
 
 **How do I verify the integration is running?**  
 Check `sensor.novasol_XXXXX_last_successful_poll` — it updates every time data is fetched successfully. If it stops advancing, something is wrong. For detailed logs add this to `configuration.yaml` and restart:
@@ -270,6 +269,8 @@ Udløber den gemte session, viser integrationen **Godkendelse påkrævet** under
 | `sensor.novasol_XXXXX_current_booking_nights` | Antal nætter i igangværende ophold |
 | `sensor.novasol_XXXXX_upcoming_bookings` | Antal kommende gæstebookinger |
 | `sensor.novasol_XXXXX_ytd_income` | Årets ejerindtægt til dato (DKK) |
+| `sensor.novasol_XXXXX_annual_occupancy` | Belægning for indeværende kalenderår — gæstenætter som andel af de dage, ejeren ikke har blokeret, inkl. årets kommende bookinger (%) |
+| `sensor.novasol_XXXXX_unread_notifications` | Antal ulæste notifikationer i Novasols ejerportal |
 | `sensor.novasol_XXXXX_last_successful_poll` | Tidspunkt for seneste vellykkede datahentning |
 
 #### Opdateres hvert 24. time
@@ -278,14 +279,11 @@ Udløber den gemte session, viser integrationen **Godkendelse påkrævet** under
 
 | Entitet | Beskrivelse |
 |---------|-------------|
-| `sensor.novasol_XXXXX_annual_income` | Samlet ejerindtægt for indeværende kalenderår (DKK) |
-| `sensor.novasol_XXXXX_income_1_year_ago` | Ejerindtægt for sidste kalenderår (DKK) |
-| `sensor.novasol_XXXXX_income_2_years_ago` | Ejerindtægt for 2 år siden (DKK) |
-| `sensor.novasol_XXXXX_income_3_years_ago` | Ejerindtægt for 3 år siden (DKK) |
-| `sensor.novasol_XXXXX_income_4_years_ago` | Ejerindtægt for 4 år siden (DKK) |
-| `sensor.novasol_XXXXX_annual_guest_days` | Samlet antal gæstenætter for indeværende kalenderår |
-| `sensor.novasol_XXXXX_annual_electricity` | Elforbrug debiteret ejer for indeværende år (DKK) |
-| `sensor.novasol_XXXXX_annual_occupancy` | Belægningsprocent for indeværende år — gæstedage som andel af disponible dage (%) |
+| `sensor.novasol_XXXXX_annual_income` | Ejerindtægt for ophold i indeværende kalenderår, som vist på portalens performance-side (DKK) |
+| `sensor.novasol_XXXXX_annual_guest_days` | Bookede gæstenætter for indeværende kalenderår |
+| `sensor.novasol_XXXXX_dynamic_pricing` | Status for dynamisk prissætning (`active`, `not_activated`, …) |
+| `sensor.novasol_XXXXX_short_breaks` | Status for korte ophold |
+| `sensor.novasol_XXXXX_flexible_arrival` | Status for fleksibel ankomst |
 | `sensor.novasol_XXXXX_keybox_code` | Nøgleboksens kode for ejendommen |
 
 **Anmeldelsessammenfatning** (gennemsnit på tværs af alle anmeldelser)
@@ -334,7 +332,7 @@ Integrationen henter data hvert 6. time. For at tvinge en opdatering: Indstillin
 Årets indtægt til dato tæller bookinger der er foretaget (bestillingsdato) i det aktuelle kalenderår. Bookinger foretaget sidste år med ophold i år tælles ikke med.
 
 **Årsstatistik- og anmeldelsessensorer vises som utilgængelige**  
-Disse sensorer opdateres hvert 24. time fra et separat API-navnerum (`/novasol/api/`) der bruger Drupal cookie-baseret autentificering. Integrationen sender de gemte login-tokens og cookies videre til Novasols SSO-bro, så det også virker efter en genstart. Forbliver sensorerne utilgængelige efter opgradering fra 1.2.x, så fjern og tilføj integrationen én gang, så hele token-sættet fra et MFA-login gemmes. Booking-sensorerne og kalenderen er ikke berørt — de bruger det normale bearer-token API. Tjek HA-logs for advarslerne `Failed to fetch key figures` eller `Failed to fetch reviews` for detaljer.
+Disse sensorer opdateres hvert 24. time (hver time mens en hentning fejler). Fejler en hentning, beholder dens sensorer de seneste værdier; de vises kun som utilgængelige, hvis intet er hentet siden HA startede. Tjek HA-logs for advarslerne `Failed to fetch performance` eller `Failed to fetch reviews` for detaljer.
 
 **Hvordan ved jeg om integrationen kører?**  
 Tjek `sensor.novasol_XXXXX_last_successful_poll` — den opdateres hver gang data hentes. Hvis den holder op med at skifte, er der et problem. For detaljerede logs tilføj dette til `configuration.yaml` og genstart:

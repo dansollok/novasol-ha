@@ -106,6 +106,23 @@ class NovaSolCoordinator(DataUpdateCoordinator):
         )
         _LOGGER.debug("YTD income: %d DKK", ytd_income)
 
+        # Occupancy for the calendar year: guest nights as a share of the days
+        # not blocked by the owner (includes future bookings this year).
+        year = today.year
+        guest_days = sum(_days_in_year(b["check_in"], b["check_out"], year) for b in customer)
+        owner_days = sum(_days_in_year(b["check_in"], b["check_out"], year) for b in owner)
+        available = (date(year + 1, 1, 1) - date(year, 1, 1)).days - owner_days
+        occupancy = round(guest_days / available * 100, 1) if available > 0 else None
+
+        # Unseen portal notifications; optional, so a failure never fails bookings.
+        try:
+            unseen = await self._client.get_unseen_notifications()
+        except AuthError as exc:
+            raise ConfigEntryAuthFailed(str(exc)) from exc
+        except Exception as exc:
+            _LOGGER.warning("Failed to fetch notification count: %s", exc)
+            unseen = None
+
         return {
             "bookings":         bookings,
             "customer":         customer,
@@ -115,6 +132,8 @@ class NovaSolCoordinator(DataUpdateCoordinator):
             "is_occupied":      occupied_booking is not None,
             "ytd_income_dkk":   ytd_income,
             "upcoming_count":   len(future_customer),
+            "annual_occupancy": occupancy,
+            "unseen_notifications": unseen,
             "last_poll":        datetime.now(timezone.utc),
         }
 
@@ -139,13 +158,11 @@ class NovaSolStatsCoordinator(DataUpdateCoordinator):
         self.property_id = property_id
         # Last successful raw responses, reused when a fetch fails so one outage
         # doesn't blank sensors that held good values.
-        self._last_key_figures: dict | None = None
+        self._last_performance: dict | None = None
         self._last_reviews: dict | None = None
         self._last_property_detail: dict | None = None
 
     async def _async_update_data(self) -> dict:
-        year = str(date.today().year)
-
         # Check auth once up front: a dead refresh token must start re-auth
         # rather than being swallowed by the per-endpoint warnings below.
         try:
@@ -158,12 +175,12 @@ class NovaSolStatsCoordinator(DataUpdateCoordinator):
         failed: list[str] = []
 
         try:
-            self._last_key_figures = await self._client.get_key_figures(self.property_id)
+            self._last_performance = await self._client.get_performance(self.property_id)
         except Exception as exc:
-            failed.append("key figures")
+            failed.append("performance")
             _LOGGER.warning(
-                "Failed to fetch key figures: %s%s", exc,
-                " (keeping previous values)" if self._last_key_figures is not None else "",
+                "Failed to fetch performance: %s%s", exc,
+                " (keeping previous values)" if self._last_performance is not None else "",
             )
 
         try:
@@ -187,39 +204,17 @@ class NovaSolStatsCoordinator(DataUpdateCoordinator):
             # Nothing fetched: fail the update so entities go unavailable instead
             # of reporting success with stale or empty data.
             raise UpdateFailed(
-                "Failed to fetch key figures, reviews and property detail; retrying in 1 h"
+                "Failed to fetch performance, reviews and property detail; retrying in 1 h"
             )
 
-        kf_ok = self._last_key_figures is not None
-        key_figures = self._last_key_figures or {}
+        performance = self._last_performance or {}
         reviews = self._last_reviews or {}
         property_detail = self._last_property_detail or {}
-
-        figures = key_figures.get("figures", {})
-        events  = key_figures.get("events", {})
-
-        hire   = figures.get("hire", {})
-        days   = figures.get("days", {})
-        elec   = figures.get("electricity", {})
-        booked = events.get("booked", {})
-        owner  = events.get("owner", {})
-        total  = events.get("total", {})
-
-        available   = (total.get(year) or 0) - (owner.get(year) or 0)
-        booked_days = booked.get(year) or 0
-        occupancy   = round(booked_days / available * 100, 1) if available > 0 else None
 
         keybox_code = (
             property_detail.get("location", {}).get("keyBoxCode")
             or property_detail.get("arrival", {}).get("keyLocation", {}).get("keyCode")
         )
-
-        # Historical income: 0 when year absent from response, None when API failed entirely
-        year_int = date.today().year
-        def _hire(offset: int) -> int | None:
-            if not kf_ok:
-                return None
-            return hire.get(str(year_int - offset), 0)
 
         # Category aggregate scores (keyed by Feefo category id)
         cats = {c["id"]: c["score"] for c in reviews.get("overallCategories", [])}
@@ -229,14 +224,11 @@ class NovaSolStatsCoordinator(DataUpdateCoordinator):
         latest_cats = {c["id"]: c["score"] for c in (latest or {}).get("reviewCategories", [])}
 
         return {
-            "annual_income":                        hire.get(year),
-            "annual_income_1y_ago":                 _hire(1),
-            "annual_income_2y_ago":                 _hire(2),
-            "annual_income_3y_ago":                 _hire(3),
-            "annual_income_4y_ago":                 _hire(4),
-            "annual_guest_days":                    days.get(year),
-            "annual_electricity":                   elec.get(year),
-            "annual_occupancy":                     occupancy,
+            "annual_income":                        performance.get("income"),
+            "annual_guest_days":                    performance.get("daysBooked"),
+            "dynamic_pricing":                      _status(performance, "dynamicPricing"),
+            "short_breaks":                         _status(performance, "shortBreaks"),
+            "flexible_arrival":                     _status(performance, "flexibleArrival"),
             "review_score":                         reviews.get("averageScore"),
             "review_count":                         reviews.get("numberOfReviews"),
             "review_cat_value_for_money":           cats.get("value-for-money"),
@@ -255,3 +247,16 @@ class NovaSolStatsCoordinator(DataUpdateCoordinator):
             "latest_review_cat_cleanliness":        latest_cats.get("cleanliness"),
             "keybox_code":                          keybox_code,
         }
+
+
+def _status(performance: dict, key: str) -> str | None:
+    """Plan-setting status from the performance response, e.g. 'active'."""
+    status = (performance.get(key) or {}).get("status")
+    return status.lower() if isinstance(status, str) else None
+
+
+def _days_in_year(start: str, end: str, year: int) -> int:
+    """Nights of a stay [start, end) that fall within the given calendar year."""
+    lo = max(date.fromisoformat(start), date(year, 1, 1))
+    hi = min(date.fromisoformat(end), date(year + 1, 1, 1))
+    return max((hi - lo).days, 0)

@@ -14,6 +14,7 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator
 
@@ -42,6 +43,17 @@ _NATIONALITY: dict[str, str] = {
     "SK":  "Slovakia",
     "USA": "United States",
 }
+
+
+# Sensors dropped in 1.4.0: their data came from the Drupal key_figures route,
+# which no longer works, and the new API has no equivalent.
+_REMOVED_KEYS = (
+    "annual_income_1y_ago",
+    "annual_income_2y_ago",
+    "annual_income_3y_ago",
+    "annual_income_4y_ago",
+    "annual_electricity",
+)
 
 
 def _next(d: dict) -> dict | None:
@@ -192,6 +204,19 @@ SENSORS: tuple[NovaSolSensorDescription, ...] = (
         value_fn=lambda d: d.get("ytd_income_dkk", 0),
     ),
     NovaSolSensorDescription(
+        key="annual_occupancy",
+        name="Annual occupancy",
+        native_unit_of_measurement="%",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda d: d.get("annual_occupancy"),
+    ),
+    NovaSolSensorDescription(
+        key="unseen_notifications",
+        name="Unread notifications",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda d: d.get("unseen_notifications"),
+    ),
+    NovaSolSensorDescription(
         key="last_poll",
         name="Last successful poll",
         device_class=SensorDeviceClass.TIMESTAMP,
@@ -209,53 +234,11 @@ STATS_SENSORS: tuple[NovaSolSensorDescription, ...] = (
         value_fn=lambda d: d.get("annual_income"),
     ),
     NovaSolSensorDescription(
-        key="annual_income_1y_ago",
-        name="Income 1 year ago",
-        native_unit_of_measurement="DKK",
-        state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda d: d.get("annual_income_1y_ago"),
-    ),
-    NovaSolSensorDescription(
-        key="annual_income_2y_ago",
-        name="Income 2 years ago",
-        native_unit_of_measurement="DKK",
-        state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda d: d.get("annual_income_2y_ago"),
-    ),
-    NovaSolSensorDescription(
-        key="annual_income_3y_ago",
-        name="Income 3 years ago",
-        native_unit_of_measurement="DKK",
-        state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda d: d.get("annual_income_3y_ago"),
-    ),
-    NovaSolSensorDescription(
-        key="annual_income_4y_ago",
-        name="Income 4 years ago",
-        native_unit_of_measurement="DKK",
-        state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda d: d.get("annual_income_4y_ago"),
-    ),
-    NovaSolSensorDescription(
         key="annual_guest_days",
         name="Annual guest days",
         native_unit_of_measurement=UnitOfTime.DAYS,
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda d: d.get("annual_guest_days"),
-    ),
-    NovaSolSensorDescription(
-        key="annual_electricity",
-        name="Annual electricity cost",
-        native_unit_of_measurement="DKK",
-        state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda d: d.get("annual_electricity"),
-    ),
-    NovaSolSensorDescription(
-        key="annual_occupancy",
-        name="Annual occupancy",
-        native_unit_of_measurement="%",
-        state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda d: d.get("annual_occupancy"),
     ),
     NovaSolSensorDescription(
         key="review_score",
@@ -358,6 +341,21 @@ STATS_SENSORS: tuple[NovaSolSensorDescription, ...] = (
         name="Key-box code",
         value_fn=lambda d: d.get("keybox_code"),
     ),
+    NovaSolSensorDescription(
+        key="dynamic_pricing",
+        name="Dynamic pricing",
+        value_fn=lambda d: d.get("dynamic_pricing"),
+    ),
+    NovaSolSensorDescription(
+        key="short_breaks",
+        name="Short breaks",
+        value_fn=lambda d: d.get("short_breaks"),
+    ),
+    NovaSolSensorDescription(
+        key="flexible_arrival",
+        name="Flexible arrival",
+        value_fn=lambda d: d.get("flexible_arrival"),
+    ),
 )
 
 
@@ -366,6 +364,12 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
+    registry = er.async_get(hass)
+    for key in _REMOVED_KEYS:
+        entity_id = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{key}")
+        if entity_id:
+            registry.async_remove(entity_id)
+
     data = hass.data[DOMAIN][entry.entry_id]
     booking_coordinator: NovaSolCoordinator      = data["bookings"]
     stats_coordinator:   NovaSolStatsCoordinator = data["stats"]
